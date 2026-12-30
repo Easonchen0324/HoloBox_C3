@@ -1,0 +1,25 @@
+# ESP-IDF 构建目录与自动生成的本地配置
+/build*/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/sdkconfig.*.old
+/compile_commands.json
+/CMakeCache.txt
+/CMakeFiles/
+*.bin
+*.elf
+*.map
+*.o
+*.obj
+*.a
+*.log
+
+# 本机 IDE 路径、串口选择和临时文件
+/.vscode/
+/.idea/
+/.cache/
+__pycache__/
+*.pyc
+Thumbs.db
+.DS_Store
