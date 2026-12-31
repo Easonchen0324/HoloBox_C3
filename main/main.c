@@ -1,10 +1,14 @@
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lcd_test.h"
+#include "weather.h"
+#include "esp_timer.h"
 #include "sdkconfig.h"
 
 /* 合宙外置 Flash 版在 DIO 模式下才将这两个引脚留给板载灯。 */
@@ -95,10 +99,54 @@ static void breathe_task(void *arg)
     }
 }
 
-/**
- * @brief 分别创建打印、闪烁和呼吸灯任务，创建失败时输出对应的错误。
- * @return 创建尝试结束后返回，由 ESP-IDF 回收入口任务。
- */
+/** 与网络任务分开运行。按住 BOOT 三秒可以重新配置 Wi-Fi，无需清除 Flash。 */
+static void clock_task(void *arg)
+{
+    const gpio_config_t boot = {
+        .pin_bit_mask=1ULL << GPIO_NUM_9, .mode=GPIO_MODE_INPUT,
+        .pull_up_en=GPIO_PULLUP_ENABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&boot));
+    int64_t pressed=-1, last=-1, start=esp_timer_get_time();
+    bool previous_portal=false;
+    TickType_t wake=xTaskGetTickCount();
+    for (;;) {
+        int64_t us=esp_timer_get_time()-start;
+        if (gpio_get_level(GPIO_NUM_9)) pressed=-1;
+        else if (pressed==-1) pressed=us;
+        else if (pressed>=0 && us-pressed>=3000000) {
+            weather_reconfigure();
+            pressed=-2;
+        }
+        clock_frame_t frame={.weather=weather_read(), .phase=(us/100000)%120};
+        time_t now=time(NULL);
+        frame.synced=now>1704067200;
+        if (frame.weather.setup) {
+            /* 未配网时先展示带“演示”标识的表盘，再轮换热点说明。 */
+            frame.portal=frame.weather.failed || (us/1000000)%24>=6;
+            frame.weather.temp=28;
+            frame.weather.humidity=78;
+            frame.weather.code=2;
+            frame.weather.low=24;
+            frame.weather.high=31;
+            frame.weather.wind=15;
+            frame.weather.day=true;
+            frame.weather.valid=true;
+            if (!frame.synced) now=1781749716+us/1000000;
+        }
+        localtime_r(&now,&frame.local);
+        bool full=last!=us/1000000 || previous_portal!=frame.portal;
+        if (full || !frame.portal) {
+            esp_err_t err=lcd_clock_draw(&frame,!full);
+            if (err!=ESP_OK) printf("LCD: %s\n",esp_err_to_name(err));
+        }
+        previous_portal=frame.portal;
+        last=us/1000000;
+        xTaskDelayUntil(&wake,pdMS_TO_TICKS(100));
+    }
+}
+
+/** 启动串口、双灯、联网与显示任务。保留一秒开机测试图便于首次接线检查。 */
 void app_main(void)
 {
     /* ESP-IDF 的栈大小单位为字节，为 printf 预留 4096 字节栈空间。 */
@@ -112,5 +160,17 @@ void app_main(void)
     }
     if (xTaskCreate(breathe_task, "breathe", 3072, NULL, tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
         printf("Failed to create breathe task\n");
+    }
+
+    esp_err_t err = lcd_test_show();
+    if (err == ESP_OK) {
+        printf("ST7789 test image sent: HELLO C3\n");
+        setenv("TZ","CST-8",1);
+        tzset();
+        weather_start();
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        ESP_ERROR_CHECK(xTaskCreate(clock_task,"clock",5120,NULL,2,NULL)==pdPASS?ESP_OK:ESP_ERR_NO_MEM);
+    } else {
+        printf("ST7789 test failed: %s\n", esp_err_to_name(err));
     }
 }
